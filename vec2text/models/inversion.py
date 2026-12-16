@@ -1,11 +1,9 @@
 import copy
 import logging
-from typing import Dict, Optional, Tuple
 
 import torch
-import torch.nn as nn
 import transformers
-from sentence_transformers import SentenceTransformer
+from torch import nn
 
 from vec2text.models.config import InversionConfig
 from vec2text.models.model_utils import (
@@ -17,7 +15,6 @@ from vec2text.models.model_utils import (
     load_tokenizer,
     mean_pool,
 )
-from vec2text.utils import embed_api
 
 logger = logging.getLogger(__name__)
 
@@ -33,26 +30,32 @@ class InversionModel(transformers.PreTrainedModel):
     encoder_decoder: transformers.AutoModelForSeq2SeqLM
     encoder_decoder_lora: bool  # Whether to use LoRA for the encoder-decoder model
     tokenizer: transformers.PreTrainedTokenizer  # encoder_decoder's tokenizer
-    embedding_transform: nn.Module  # Module that transformers embedder output into encoder-decoder input
+    embedding_transform: (
+        nn.Module
+    )  # Module that transformers embedder output into encoder-decoder input
     bottleneck_dim: int  # Bottleneck dimension for embedding_transform
     num_repeat_tokens: int  # Sequence length for repeating embedder embedding for encoder-decoder input
     embedder_dim: int  # Hidden dimension of embedding model
     embedder_no_grad: bool  # Disable gradients for embedding model
     embedder_fake_with_zeros: bool  # Whether to just provide zeros as input for encoder-decoder (unconditional)
-    embedding_transform_strategy: str  # Way to transform bottleneck embedding into input for encoder-decoder
-    use_frozen_embeddings_as_input: bool  # Whether to train/evaluate on frozen embeddings
+    embedding_transform_strategy: (
+        str  # Way to transform bottleneck embedding into input for encoder-decoder
+    )
+    use_frozen_embeddings_as_input: (
+        bool  # Whether to train/evaluate on frozen embeddings
+    )
     embedded_tokens: torch.Tensor  # used for decoding
-    embedder_model_api: Optional[str]
 
     def __init__(self, config: InversionConfig):
         super().__init__(config=config)
 
-        embedder_model_api = config.embedder_model_api
-        embedder_fake_with_zeros = config.embedder_fake_with_zeros
-        use_frozen_embeddings_as_input = config.use_frozen_embeddings_as_input
-        encoder_dropout_disabled = config.encoder_dropout_disabled
-        decoder_dropout_disabled = config.decoder_dropout_disabled
-        embeddings_from_layer_n = config.embeddings_from_layer_n
+        embedder_fake_with_zeros = getattr(config, "embedder_fake_with_zeros", False)
+        use_frozen_embeddings_as_input = getattr(
+            config, "use_frozen_embeddings_as_input", False
+        )
+        encoder_dropout_disabled = getattr(config, "encoder_dropout_disabled", False)
+        decoder_dropout_disabled = getattr(config, "decoder_dropout_disabled", False)
+        embeddings_from_layer_n = getattr(config, "embeddings_from_layer_n", None)
 
         encoder_decoder = load_encoder_decoder(
             model_name=config.model_name_or_path,
@@ -68,7 +71,7 @@ class InversionModel(transformers.PreTrainedModel):
             max_length=config.max_seq_length,
         )
         num_repeat_tokens = config.num_repeat_tokens
-        embedder_no_grad = config.embedder_no_grad
+        embedder_no_grad = getattr(config, "embedder_no_grad", True)
 
         self.encoder_decoder = encoder_decoder  # .to_bettertransformer()
         ######################################################
@@ -77,24 +80,18 @@ class InversionModel(transformers.PreTrainedModel):
         self.embedder_is_decoder = False
 
         encoder_hidden_dim = self.encoder_decoder.config.hidden_size
-        if embedder_model_api:
-            assert use_frozen_embeddings_as_input, "must precompute embeddings w/ api"
-            # Hard-code OpenAI embedding dim
-            self.embedder_dim = 1536
-            bottleneck_dim = self.embedder_dim
-        elif isinstance(embedder, SentenceTransformer):
-            self.embedder_dim = embedder.get_sentence_embedding_dimension()
-            bottleneck_dim = self.embedder_dim
+        # T5 embedders (e.g. GTR-T5-base) expose `d_model`; fall back to `hidden_size`.
+        if hasattr(embedder.config, "d_model"):
+            self.embedder_dim = embedder.config.d_model
+        elif hasattr(embedder.config, "text_config"):
+            self.embedder_dim = embedder.config.text_config.hidden_size
+        elif hasattr(embedder.config, "hidden_size"):
+            self.embedder_dim = embedder.config.hidden_size
         else:
-            if hasattr(embedder.config, "text_config"):
-                self.embedder_dim = embedder.config.text_config.hidden_size
-            elif hasattr(embedder.config, "hidden_size"):
-                self.embedder_dim = embedder.config.hidden_size
-            else:
-                raise ValueError(
-                    f"could not determine hidden size for embedder {embedder} of type {type(embedder)}"
-                )
-            bottleneck_dim = self.embedder_dim
+            raise ValueError(
+                f"could not determine hidden size for embedder {embedder} of type {type(embedder)}"
+            )
+        bottleneck_dim = self.embedder_dim
         self.embedder_no_grad = embedder_no_grad
         self.use_frozen_embeddings_as_input = use_frozen_embeddings_as_input
         self.bottleneck_dim = bottleneck_dim
@@ -110,7 +107,7 @@ class InversionModel(transformers.PreTrainedModel):
         if decoder_dropout_disabled:
             disable_dropout(self.encoder_decoder.decoder)
             disable_dropout(self.encoder_decoder.lm_head)
-        ######################################################
+
         self.tokenizer = tokenizer
         self.embedder = embedder
         if self.embedder_no_grad:
@@ -119,14 +116,28 @@ class InversionModel(transformers.PreTrainedModel):
 
             self.embedder.eval()
 
+        if self.embedder_no_grad:
+            for param in self.embedder.parameters():
+                param.requires_grad = False
+
+            self.embedder.eval()
+
         self.embedder_tokenizer = embedder_tokenizer
-        self.embedder_model_api = embedder_model_api
+        # When use_frozen_embeddings_as_input is True, frozen_embeddings must be provided
+        # TODO: implement this
+
         # self.freeze(freeze_strategy=config.freeze_strategy)
         self.embedder_fake_with_zeros = embedder_fake_with_zeros
 
         self.embedding_transform_strategy = "repeat"  # "none" # "repeat"
         self.embeddings_from_layer_n = embeddings_from_layer_n
-        self.noise_level = vars(config).get("embedder_gaussian_noise_level")
+        self.noise_level = vars(config).get("embedder_gaussian_noise_level") or 0.0
+        # transformers >= 5 reads `all_tied_weights_keys` during
+        # `from_pretrained` finalization (normally set by `post_init()`).
+        if hasattr(self, "get_expanded_tied_weights_keys"):
+            self.all_tied_weights_keys = self.get_expanded_tied_weights_keys(
+                all_submodels=True
+            )
 
     # Without the following two method overrides, the weight-tying may fail, and the model outputs will be wrong.
 
@@ -174,9 +185,9 @@ class InversionModel(transformers.PreTrainedModel):
             return outputs.pooler_output
         else:
             if self.embeddings_from_layer_n is not None:
-                assert hasattr(
-                    outputs, "hidden_states"
-                ), "output missing hidden states - did you remember to initialize the model with output_hidden_states=True?"
+                assert hasattr(outputs, "hidden_states"), (
+                    "output missing hidden states - did you remember to initialize the model with output_hidden_states=True?"
+                )
                 hidden_state = outputs.hidden_states[self.embeddings_from_layer_n]
                 embeddings = mean_pool(hidden_state, attention_mask)
             else:
@@ -188,7 +199,7 @@ class InversionModel(transformers.PreTrainedModel):
         self,
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor,
-        token_type_ids: Optional[torch.Tensor] = None,
+        token_type_ids: torch.Tensor | None = None,
         # token_type_ids: Optional[torch.Tensor] = None, # not used
     ) -> torch.Tensor:
         embedder = self.embedder
@@ -203,24 +214,11 @@ class InversionModel(transformers.PreTrainedModel):
                 dtype=torch.float32,
                 device=self.embedder_device,
             )
-        elif self.embedder_model_api:
-            embeddings = embed_api(
-                input_ids=input_ids,
-                embedder_tokenizer=self.embedder_tokenizer,
-                api_name=self.embedder_model_api,
-            )
-        elif isinstance(self.embedder, SentenceTransformer):
-            # sentence-transformers is kind of really annoying
-            model_inputs = {"input_ids": input_ids, "attention_mask": attention_mask}
-            if token_type_ids is not None:
-                model_inputs["token_type_ids"] = token_type_ids
-            model_output = embedder(model_inputs)
-            embeddings = model_output["sentence_embedding"]
         else:
             model_output = embedder(input_ids=input_ids, attention_mask=attention_mask)
             embeddings = self._process_embedder_output(model_output, attention_mask)
 
-        if self.training and self.noise_level > 0:
+        if self.training and (self.noise_level or 0) > 0:
             embeddings += self.noise_level * torch.randn(
                 embeddings.shape, device=embeddings.device
             )
@@ -228,10 +226,10 @@ class InversionModel(transformers.PreTrainedModel):
 
     def embed_and_project(
         self,
-        embedder_input_ids: Optional[torch.Tensor],
-        embedder_attention_mask: Optional[torch.Tensor],
-        frozen_embeddings: Optional[torch.Tensor] = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        embedder_input_ids: torch.Tensor | None,
+        embedder_attention_mask: torch.Tensor | None,
+        frozen_embeddings: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         # print("** embed_and_project")
         assert not ((embedder_input_ids is None) and (frozen_embeddings is None))
         if frozen_embeddings is not None:
@@ -270,8 +268,8 @@ class InversionModel(transformers.PreTrainedModel):
 
     def generate(
         self,
-        inputs: Dict[str, torch.Tensor],
-        generation_kwargs: Dict[str, torch.Tensor],
+        inputs: dict[str, torch.Tensor],
+        generation_kwargs: dict[str, torch.Tensor],
     ) -> torch.Tensor:
         generation_kwargs = copy.copy(generation_kwargs)  # make a copy so we can edit
         inputs_embeds, attention_mask = self.embed_and_project(
@@ -307,11 +305,11 @@ class InversionModel(transformers.PreTrainedModel):
         self,
         embedder_input_ids: torch.Tensor,
         embedder_attention_mask: torch.Tensor,
-        labels: Optional[torch.Tensor] = None,
-        frozen_embeddings: Optional[torch.Tensor] = None,
-        decoder_input_ids: Optional[torch.Tensor] = None,
+        labels: torch.Tensor | None = None,
+        frozen_embeddings: torch.Tensor | None = None,
+        decoder_input_ids: torch.Tensor | None = None,
         **kwargs,
-    ) -> Dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor]:
         # Unused: input_ids, attention_mask
         inputs_embeds, attention_mask = self.embed_and_project(
             embedder_input_ids=embedder_input_ids,

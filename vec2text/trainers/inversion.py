@@ -1,9 +1,8 @@
 import math
-from typing import Dict
 
 import torch
-import torch.nn as nn
 import transformers
+from torch import nn
 
 from vec2text.trainers.base import BaseTrainer
 
@@ -11,17 +10,16 @@ from vec2text.trainers.base import BaseTrainer
 class InversionTrainer(BaseTrainer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        ######################################################
         self.tokenizer = self.model.tokenizer
         self.embedder_tokenizer = self.model.embedder_tokenizer
         self.call_embedding_model = self.model.call_embedding_model
         self.embedder = self.model.embedder
 
-    def generate(self, inputs: Dict, generation_kwargs: Dict) -> torch.Tensor:
+    def generate(self, inputs: dict, generation_kwargs: dict) -> torch.Tensor:
         return self.model.generate(inputs=inputs, generation_kwargs=generation_kwargs)
 
     def training_step(
-        self, model: nn.Module, inputs: Dict[str, torch.Tensor], num_items_in_batch=None
+        self, model: nn.Module, inputs: dict[str, torch.Tensor], num_items_in_batch=None
     ) -> torch.Tensor:
         """
         Performs a training step. we override to compute data-specific metrics.
@@ -52,7 +50,7 @@ class InversionTrainer(BaseTrainer):
 
         return output
 
-    def _remap_state_dict(self, state_dict: Dict) -> Dict:
+    def _remap_state_dict(self, state_dict: dict) -> dict:
         """Edit keys posthumously on model load."""
         # Rename keys for backward compatibility w/ model trained before
         # we added extra dropout to the model

@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import Optional, Union
 
 import numpy as np
 import transformers
@@ -16,9 +15,9 @@ class DataCollatorForCorrection:
 
     tokenizer: transformers.PreTrainedTokenizer
     label_pad_token_id: int = -100
-    padding: Union[bool, str] = True
-    max_length: Optional[int] = None
-    pad_to_multiple_of: Optional[int] = None
+    padding: bool | str = True
+    max_length: int | None = None
+    pad_to_multiple_of: int | None = None
     return_tensors: str = "pt"
 
     def __call__(self, features, return_tensors=None):
@@ -26,7 +25,7 @@ class DataCollatorForCorrection:
             return_tensors = self.return_tensors
         labels = (
             [feature["labels"] for feature in features]
-            if "labels" in features[0].keys()
+            if "labels" in features[0]
             else None
         )
         # We have to pad the labels before calling `tokenizer.pad` as this method won't pad them and needs them of the
@@ -41,9 +40,9 @@ class DataCollatorForCorrection:
 
         padding_side = self.tokenizer.padding_side
 
-        if "hypothesis_input_ids" in features[0].keys():
+        if "hypothesis_input_ids" in features[0]:
             max_hypothesis_length = max(
-                map(lambda d: len(d["hypothesis_input_ids"]), features)
+                len(d["hypothesis_input_ids"]) for d in features
             )
         else:
             max_hypothesis_length = 0

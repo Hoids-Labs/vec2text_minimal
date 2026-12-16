@@ -1,9 +1,8 @@
 import copy
-from typing import Dict, Optional, Tuple
 
 import torch
-import torch.nn as nn
 import transformers
+from torch import nn
 
 from vec2text.models.config import InversionConfig
 
@@ -22,10 +21,8 @@ class CorrectorEncoderModel(transformers.PreTrainedModel):
         config: InversionConfig,
     ):
         super().__init__(config=config)
-        if config.embedder_model_api:
-            embedder_dim = 1536
-        else:
-            embedder_dim = 768
+        # T5/GTR-T5-base embeddings are 768-dimensional.
+        embedder_dim = 768
         bottleneck_dim = embedder_dim
 
         num_repeat_tokens = config.num_repeat_tokens
@@ -33,7 +30,7 @@ class CorrectorEncoderModel(transformers.PreTrainedModel):
         self.use_ff_dropout = False
 
         encoder_decoder = transformers.AutoModelForSeq2SeqLM.from_pretrained(
-            config.model_name_or_path
+            config.model_name_or_path, device_map="cpu"
         )
         self.encoder_decoder = encoder_decoder  # .to_bettertransformer()
         self.embedder_dim = embedder_dim
@@ -66,11 +63,16 @@ class CorrectorEncoderModel(transformers.PreTrainedModel):
         self.ignore_hypothesis_embedding = ignore_hypothesis_embedding
         # TODO argparse; default to 0?
         self.training_embedding_noise_level = 0
-        # self.training_embedding_noise_level = 1e-5  # adding for openai...
         self.use_ln = True
         if self.use_ln:
             self.layernorm = nn.LayerNorm(self.encoder_hidden_dim)
         # print(f"Corrector encoder noise level {self.training_embedding_noise_level}")
+        # transformers >= 5 reads `all_tied_weights_keys` during
+        # `from_pretrained` finalization (normally set by `post_init()`).
+        if hasattr(self, "get_expanded_tied_weights_keys"):
+            self.all_tied_weights_keys = self.get_expanded_tied_weights_keys(
+                all_submodels=True
+            )
 
     def get_encoder_embedding(
         self,
@@ -78,8 +80,8 @@ class CorrectorEncoderModel(transformers.PreTrainedModel):
         hypothesis_embedding: torch.Tensor,
         hypothesis_input_ids: torch.Tensor,
         hypothesis_attention_mask: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        batch_size, D = embedding.shape
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        batch_size, _D = embedding.shape
         assert embedding.shape == (batch_size, self.embedder_dim)
         assert hypothesis_embedding.shape == (batch_size, self.embedder_dim)
 
@@ -95,24 +97,30 @@ class CorrectorEncoderModel(transformers.PreTrainedModel):
             # For "No Feedback" ablation
             hypothesis_embedding = embedding
 
+        # Embeddings may come in a different dtype than the corrector
+        # weights (e.g. fp16 embedder output vs fp32 transforms).
+        # Cast to the transform dtype so `nn.Linear` does not fail.
+        _dtype = self.embedding_transform_1[0].weight.dtype
+        if embedding.dtype != _dtype:
+            embedding = embedding.to(_dtype)
+        if hypothesis_embedding.dtype != _dtype:
+            hypothesis_embedding = hypothesis_embedding.to(_dtype)
+
         diff_embedding = embedding - hypothesis_embedding
 
         embedding = self.embedding_transform_1(embedding)
         embedding = embedding.reshape(
             (batch_size, self.num_repeat_tokens, self.encoder_hidden_dim)
         )
-        #
         diff_embedding = self.embedding_transform_2(diff_embedding)
         diff_embedding = diff_embedding.reshape(
             (batch_size, self.num_repeat_tokens, self.encoder_hidden_dim)
         )
-        #
         hypothesis_embedding = self.embedding_transform_3(hypothesis_embedding)
         hypothesis_embedding = hypothesis_embedding.reshape(
             (batch_size, self.num_repeat_tokens, self.encoder_hidden_dim)
         )
         inputs_embeds = self.encoder_decoder.encoder.embed_tokens(hypothesis_input_ids)
-        #
         ones = torch.ones(
             (batch_size, 1), dtype=torch.long, device=hypothesis_input_ids.device
         )
@@ -143,8 +151,8 @@ class CorrectorEncoderModel(transformers.PreTrainedModel):
 
     def generate(
         self,
-        inputs: Dict[str, torch.Tensor],
-        generation_kwargs: Dict[str, torch.Tensor],
+        inputs: dict[str, torch.Tensor],
+        generation_kwargs: dict[str, torch.Tensor],
         return_dict_in_generate: bool = False,
     ) -> torch.Tensor:
         if "max_length" not in generation_kwargs:
@@ -195,7 +203,7 @@ class CorrectorEncoderModel(transformers.PreTrainedModel):
         hypothesis_embedding,
         hypothesis_input_ids: torch.Tensor,
         hypothesis_attention_mask: torch.Tensor,
-        labels: Optional[torch.Tensor] = None,
+        labels: torch.Tensor | None = None,
     ):
         inputs_embeds, attention_mask = self.get_encoder_embedding(
             embedding=embedding,

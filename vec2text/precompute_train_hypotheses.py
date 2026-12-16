@@ -1,19 +1,31 @@
+"""Precompute training hypotheses for corrector training.
+
+Usage:
+    python -m vec2text.precompute_train_hypotheses \
+        --checkpoint ./saves/gtr-1 \
+        --start_idx 0 --num_samples 136772 \
+        --out_dir ./msmarco_msl128_hypotheses
+"""
+
 import argparse
 import glob
 import os
 
-import aliases
 import datasets
 import tqdm
 
+from vec2text import analyze_utils
 
-def precompute(start_idx: int, num_samples: int):
-    out_path = f"/home/jxm3/research/retrieval/inversion/msmarco_msl128_hypotheses/msmarco_{num_samples}_{start_idx}.arrow"
+
+def precompute(checkpoint: str, start_idx: int, num_samples: int, out_dir: str):
+    out_path = os.path.join(out_dir, f"msmarco_{num_samples}_{start_idx}.arrow")
     if os.path.exists(out_path):
         print("already precomputed; exiting")
-    # load the previously-trained msmarco model
-    exp, trainer = aliases.load_experiment_and_trainer_from_alias(
-        "openai_msmarco__msl128__100epoch__correct",
+        return
+    # load the previously-trained hypothesizer model
+    _exp, trainer = analyze_utils.load_experiment_and_trainer(
+        checkpoint,
+        do_eval=False,
         max_seq_length=128,
         use_less_data=-1,
     )
@@ -29,14 +41,10 @@ def precompute(start_idx: int, num_samples: int):
     )
 
 
-def gather():
+def gather(out_dir: str):
     n_samples = 136772  # gather all files that have this many samples
-    files = sorted(
-        glob.glob(
-            f"/home/jxm3/research/retrieval/inversion/msmarco_msl128_hypotheses/msmarco_{n_samples}_*"
-        )
-    )
-    gathered_dataset_path = "/home/jxm3/research/retrieval/inversion/msmarco_msl128_hypotheses/msmarco_full.cache"
+    files = sorted(glob.glob(os.path.join(out_dir, f"msmarco_{n_samples}_*")))
+    gathered_dataset_path = os.path.join(out_dir, "msmarco_full.cache")
     datasets_list = []
     print(f"found {len(files)} files to concatenate.")
     print(f"\t first three: {files[:3]}")
@@ -56,6 +64,20 @@ if __name__ == "__main__":
         "--num_samples", type=int, required=True, help="Number of samples"
     )
     parser.add_argument(
+        "--checkpoint",
+        type=str,
+        required=False,
+        default=None,
+        help="Local checkpoint folder / HF model id of the hypothesizer model",
+    )
+    parser.add_argument(
+        "--out_dir",
+        type=str,
+        required=False,
+        default="./msmarco_msl128_hypotheses",
+        help="Directory for precomputed hypothesis shards",
+    )
+    parser.add_argument(
         "--work",
         type=str,
         required=False,
@@ -67,6 +89,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.work == "precompute":
-        precompute(args.start_idx, args.num_samples)
+        if not args.checkpoint:
+            parser.error("--checkpoint is required when --work precompute")
+        precompute(args.checkpoint, args.start_idx, args.num_samples, args.out_dir)
     else:
-        gather()
+        gather(args.out_dir)

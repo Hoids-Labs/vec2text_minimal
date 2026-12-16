@@ -1,5 +1,4 @@
 import copy
-from typing import List
 
 import torch
 import transformers
@@ -7,35 +6,25 @@ import transformers
 import vec2text
 from vec2text.models.model_utils import device
 
-SUPPORTED_MODELS = ["text-embedding-ada-002", "gtr-base"]
+SUPPORTED_MODELS = ["gtr-base", "t5-base"]
 
 
 def load_pretrained_corrector(embedder: str) -> vec2text.trainers.Corrector:
     """Gets the Corrector object for the given embedder.
 
-    For now, we just support inverting OpenAI Ada 002 and gtr-base embeddings; we plan to
-    expand this support over time.
+    Only T5-based embedders are supported. Both ``"gtr-base"`` and
+    ``"t5-base"`` refer to the pretrained GTR-T5-base inverter checkpoints
+    (``sentence-transformers/gtr-t5-base`` encoder embeddings decoded with a
+    ``t5-base`` encoder-decoder).
     """
-    assert (
-        embedder in SUPPORTED_MODELS
-    ), f"embedder to invert `{embedder} not in list of supported models: {SUPPORTED_MODELS}`"
+    assert embedder in SUPPORTED_MODELS, (
+        f"embedder to invert `{embedder}` not in list of supported models: {SUPPORTED_MODELS}"
+    )
 
-    if embedder == "text-embedding-ada-002":
-        inversion_model = vec2text.models.InversionModel.from_pretrained(
-            "jxm/vec2text__openai_ada002__msmarco__msl128__hypothesizer"
-        )
-        model = vec2text.models.CorrectorEncoderModel.from_pretrained(
-            "jxm/vec2text__openai_ada002__msmarco__msl128__corrector"
-        )
-    elif embedder == "gtr-base":
-        inversion_model = vec2text.models.InversionModel.from_pretrained(
-            "jxm/gtr__nq__32"
-        )
-        model = vec2text.models.CorrectorEncoderModel.from_pretrained(
-            "jxm/gtr__nq__32__correct"
-        )
-    else:
-        raise NotImplementedError(f"embedder `{embedder}` not implemented")
+    inversion_model = vec2text.models.InversionModel.from_pretrained("jxm/gtr__nq__32")
+    model = vec2text.models.CorrectorEncoderModel.from_pretrained(
+        "jxm/gtr__nq__32__correct"
+    )
 
     return load_corrector(inversion_model, model)
 
@@ -80,9 +69,9 @@ def load_corrector(
 def invert_embeddings(
     embeddings: torch.Tensor,
     corrector: vec2text.trainers.Corrector,
-    num_steps: int = None,
+    num_steps: int | None = None,
     sequence_beam_width: int = 0,
-) -> List[str]:
+) -> list[str]:
     corrector.inversion_trainer.model.eval()
     corrector.model.eval()
 
@@ -91,9 +80,9 @@ def invert_embeddings(
     gen_kwargs["max_length"] = 128
 
     if num_steps is None:
-        assert (
-            sequence_beam_width == 0
-        ), "can't set a nonzero beam width without multiple steps"
+        assert sequence_beam_width == 0, (
+            "can't set a nonzero beam width without multiple steps"
+        )
 
         regenerated = corrector.inversion_trainer.generate(
             inputs={
@@ -121,9 +110,9 @@ def invert_embeddings(
 def invert_embeddings_and_return_hypotheses(
     embeddings: torch.Tensor,
     corrector: vec2text.trainers.Corrector,
-    num_steps: int = None,
+    num_steps: int | None = None,
     sequence_beam_width: int = 0,
-) -> List[str]:
+) -> list[str]:
     corrector.inversion_trainer.model.eval()
     corrector.model.eval()
 
@@ -152,11 +141,11 @@ def invert_embeddings_and_return_hypotheses(
 
 
 def invert_strings(
-    strings: List[str],
+    strings: list[str],
     corrector: vec2text.trainers.Corrector,
-    num_steps: int = None,
+    num_steps: int | None = None,
     sequence_beam_width: int = 0,
-) -> List[str]:
+) -> list[str]:
     inputs = corrector.embedder_tokenizer(
         strings,
         return_tensors="pt",

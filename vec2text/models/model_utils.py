@@ -1,39 +1,16 @@
-import os
-from typing import Any, Dict
+from typing import Any
 
 import torch
-import torch.nn as nn
 import transformers
-from sentence_transformers import SentenceTransformer
+from torch import nn
 
+# T5-only embedders. `gtr_base` / `t5-base` both refer to the encoder of
+# `sentence-transformers/gtr-t5-base` (768-dim, mean-pooled).
 EMBEDDER_MODEL_NAMES = [
-    "bert",
-    "bert__random_init",
-    "contriever",
-    "dpr",
-    "gte_base",
     "gtr_base",
     "gtr_base__random_init",
-    "medicalai/ClinicalBERT",
-    "gtr_large",
-    "ance_tele",
-    "dpr_st",
-    "gtr_base_st",
-    "gte_base_st",
-    "paraphrase-distilroberta",
-    "sentence-transformers/all-MiniLM-L6-v2",
-    "sentence-transformers/all-MiniLM-L12-v2",
-    "meta-llama/Llama-2-7b-hf",
-    "meta-llama/Llama-2-13b-hf",
-    "meta-llama/Llama-2-7b-chat-hf",
-    "meta-llama/Llama-2-13b-chat-hf",
-    "nomic-ai/nomic-embed-text-v1",
-    "gpt2",
-    "gpt2-medium",
-    "gpt2-large",
-    "gpt2-xl",
+    "t5-base",
 ]
-
 
 FREEZE_STRATEGIES = ["decoder", "encoder_and_decoder", "encoder", "none"]
 EMBEDDING_TRANSFORM_STRATEGIES = ["repeat"]
@@ -79,7 +56,7 @@ def freeze_params(model: nn.Module):
 def mean_pool(
     hidden_states: torch.Tensor, attention_mask: torch.Tensor
 ) -> torch.Tensor:
-    B, S, D = hidden_states.shape
+    B, _S, D = hidden_states.shape
     unmasked_outputs = hidden_states * attention_mask[..., None]
     pooled_outputs = unmasked_outputs.sum(dim=1) / attention_mask.sum(dim=1)[:, None]
     assert pooled_outputs.shape == (B, D)
@@ -87,7 +64,7 @@ def mean_pool(
 
 
 def max_pool(hidden_states: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
-    B, S, D = hidden_states.shape
+    B, _S, D = hidden_states.shape
     unmasked_outputs = hidden_states * attention_mask[..., None]
     pooled_outputs = unmasked_outputs.max(dim=1).values
     assert pooled_outputs.shape == (B, D)
@@ -104,55 +81,33 @@ def stack_pool(
     return pooled_outputs
 
 
-def load_embedder_and_tokenizer(name: str, torch_dtype: str, **kwargs):
-    # TODO make abstract/argparse for it etc.
-    # name = "gpt2" #### <--- TEMP. For debugging. Delete!
+def load_embedder_and_tokenizer(name: str, torch_dtype: str = "float32", **kwargs):
+    """Load a T5 embedder (encoder) and its tokenizer.
+
+    Supported names:
+      - ``"gtr_base"`` / ``"t5-base"``: pretrained encoder of
+        ``sentence-transformers/gtr-t5-base``.
+      - ``"gtr_base__random_init"``: same architecture, randomly initialized.
+      - Any other Hugging Face model id / path whose config is a T5 config
+        (e.g. ``"t5-base"`` itself) is loaded via ``AutoModel`` and its
+        ``.encoder`` is used when available.
+    """
     model_kwargs = {
         "low_cpu_mem_usage": True,  # Not compatible with DeepSpeed
         "output_hidden_states": False,
     }
 
-    if name == "dpr":
-        # model = SentenceTransformer("sentence-transformers/facebook-dpr-question_encoder-multiset-base")
-        model = transformers.DPRContextEncoder.from_pretrained(
-            "facebook/dpr-ctx_encoder-single-nq-base"
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained(
-            "facebook/dpr-ctx_encoder-single-nq-base"
-        )
-    elif name == "dpr_st":
-        # TODO figure out why model w/ sentence transformers gives different results.
-        model = SentenceTransformer(
-            "sentence-transformers/facebook-dpr-question_encoder-multiset-base"
-        )
-        tokenizer = model.tokenizer
-    elif name == "contriever":
+    if name in ("gtr_base", "t5-base"):
+        # `device_map="cpu"` explicitly: when this is called from inside another
+        # model's `from_pretrained` (meta-device init context in
+        # transformers >= 5), a bare `from_pretrained` would inherit the meta
+        # default device and raise. Pinning the device map avoids that; the outer
+        # loader then copies the checkpoint weights into these submodules.
         model = transformers.AutoModel.from_pretrained(
-            "facebook/contriever", **model_kwargs
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained("facebook/contriever")
-    elif name == "bert":
-        model = transformers.AutoModel.from_pretrained(
-            "bert-base-uncased", **model_kwargs
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained("bert-base-uncased")
-    elif name == "bert__random_init":
-        config = transformers.AutoConfig.from_pretrained("bert-base-uncased")
-        model = transformers.AutoModel.from_config(config)
-        tokenizer = transformers.AutoTokenizer.from_pretrained("bert-base-uncased")
-    elif name == "gtr_base":
-        model = transformers.AutoModel.from_pretrained(
-            "sentence-transformers/gtr-t5-base", **model_kwargs
+            "sentence-transformers/gtr-t5-base", device_map="cpu", **model_kwargs
         ).encoder
         tokenizer = transformers.AutoTokenizer.from_pretrained(
             "sentence-transformers/gtr-t5-base"
-        )
-    elif name == "gtr_large":
-        model = transformers.AutoModel.from_pretrained(
-            "sentence-transformers/gtr-t5-large", **model_kwargs
-        ).encoder
-        tokenizer = transformers.AutoTokenizer.from_pretrained(
-            "sentence-transformers/gtr-t5-large"
         )
     elif name == "gtr_base__random_init":
         config = transformers.AutoConfig.from_pretrained(
@@ -162,107 +117,28 @@ def load_embedder_and_tokenizer(name: str, torch_dtype: str, **kwargs):
         tokenizer = transformers.AutoTokenizer.from_pretrained(
             "sentence-transformers/gtr-t5-base"
         )
-    elif name == "gtr_base_st":
-        model = SentenceTransformer("sentence-transformers/gtr-t5-base")
-        tokenizer = model.tokenizer
-    elif name == "gtr_large":
-        model = SentenceTransformer("sentence-transformers/gtr-t5-large")
-        tokenizer = model.tokenizer
-    elif name == "gte_base":
-        model = transformers.AutoModel.from_pretrained(
-            "thenlper/gte-base", **model_kwargs
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained(
-            "thenlper/gte-base"
-        )
-    elif name == "gte_base_st":
-        model = SentenceTransformer('thenlper/gte-base')
-        tokenizer = model.tokenizer
-    elif name == "ance_tele":
-        model = transformers.AutoModel.from_pretrained(
-            "OpenMatch/ance-tele_nq_psg-encoder", **model_kwargs
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained(
-            "OpenMatch/ance-tele_nq_psg-encoder"
-        )
-    elif name == "paraphrase-distilroberta":
-        model = transformers.AutoModel.from_pretrained(
-            "sentence-transformers/paraphrase-distilroberta-base-v1", **model_kwargs
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained(
-            "sentence-transformers/paraphrase-distilroberta-base-v1"
-        )
-    elif name == "medicalai/ClinicalBERT":
-        model = transformers.AutoModel.from_pretrained(
-            "medicalai/ClinicalBERT", **model_kwargs
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained("medicalai/ClinicalBERT")
-    elif name.startswith("gpt2"):
-        model = transformers.AutoModelForCausalLM.from_pretrained(
-            name,
-            **model_kwargs,
-        )
-        # model.to_bettertransformer()
-        tokenizer = transformers.AutoTokenizer.from_pretrained(name)
-        tokenizer.pad_token = tokenizer.eos_token
-    elif name.startswith("meta-llama/Llama-2-70b"):
-        bnb_config = transformers.BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_use_double_quant=True,
-            bnb_4bit_compute_dtype=torch.bfloat16,
-        )
-        model_config = transformers.AutoConfig.from_pretrained(
-            name,
-        )
-        model = transformers.AutoModelForCausalLM.from_pretrained(
-            name,
-            trust_remote_code=True,
-            config=model_config,
-            quantization_config=bnb_config,
-            device_map="auto",
-        )
-        tokenizer = transformers.AutoTokenizer.from_pretrained(name)
-        model.eval()
-    elif name.startswith("meta-llama/"):
-        if torch_dtype == "float32":
-            torch_dtype = torch.float32
-        elif torch_dtype == "float16":
-            torch_dtype = torch.float16
-        elif torch_dtype == "bfloat16":
-            torch_dtype = torch.bfloat16
-        model = transformers.AutoModelForCausalLM.from_pretrained(
-            name,
-            **model_kwargs,
-            token=os.environ.get("LLAMA_TOKEN"),
-            torch_dtype=torch_dtype,
-            **kwargs,
-        )
-        # if torch_dtype is not torch.float32:
-        #     model.to_bettertransformer()
-        tokenizer = transformers.AutoTokenizer.from_pretrained(name)
-        tokenizer.pad_token = tokenizer.eos_token
-    elif name.startswith("sentence-transformers/"):
-        model = SentenceTransformer(name)
-        tokenizer = model.tokenizer
-    elif name.startswith("nomic-ai/nomic-embed-text-v1"):
-        model = SentenceTransformer(
-            "nomic-ai/nomic-embed-text-v1", trust_remote_code=True
-        )
-        tokenizer = model.tokenizer
     else:
-        print(f"WARNING: Trying to initialize from unknown embedder {name}")
-        model = transformers.AutoModel.from_pretrained(name, **model_kwargs)
+        # Generic fallback: only T5 architectures are supported.
+        config = transformers.AutoConfig.from_pretrained(name)
+        if getattr(config, "model_type", None) != "t5":
+            raise ValueError(
+                f"Unsupported embedder {name!r}: this codebase is restricted to "
+                f"T5 embedders (got model_type={getattr(config, 'model_type', None)!r}). "
+                f"Supported names: {EMBEDDER_MODEL_NAMES}"
+            )
+        auto_model = transformers.AutoModel.from_pretrained(
+            name, device_map="cpu", **model_kwargs
+        )
+        model = auto_model.encoder if hasattr(auto_model, "encoder") else auto_model
         tokenizer = transformers.AutoTokenizer.from_pretrained(name)
 
-    # model = torch.compile(model)
     return model, tokenizer
 
 
 def load_encoder_decoder(
     model_name: str, lora: bool = False
 ) -> transformers.AutoModelForSeq2SeqLM:
-    model_kwargs: Dict[str, Any] = {
+    model_kwargs: dict[str, Any] = {
         "low_cpu_mem_usage": True,
     }
     if lora:
@@ -272,6 +148,9 @@ def load_encoder_decoder(
                 "device_map": "auto",
             }
         )
+    # See note in `load_embedder_and_tokenizer`: pin device so nested loads
+    # work inside an outer `from_pretrained` meta-device context.
+    model_kwargs.setdefault("device_map", "cpu")
     return transformers.AutoModelForSeq2SeqLM.from_pretrained(
         model_name, **model_kwargs
     )

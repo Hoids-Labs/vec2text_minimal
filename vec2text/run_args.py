@@ -1,19 +1,13 @@
 import os
 from dataclasses import dataclass, field
-from typing import Optional
 
 import torch
 import transformers
-from transformers import MODEL_FOR_CAUSAL_LM_MAPPING
 
 from vec2text.models import (
-    EMBEDDER_MODEL_NAMES,
     EMBEDDING_TRANSFORM_STRATEGIES,
     FREEZE_STRATEGIES,
 )
-
-MODEL_CONFIG_CLASSES = list(MODEL_FOR_CAUSAL_LM_MAPPING.keys())
-MODEL_TYPES = tuple(conf.model_type for conf in MODEL_CONFIG_CLASSES)
 
 DATASET_NAMES = [
     "nq",
@@ -31,9 +25,6 @@ class ModelArguments:
     """
 
     model_name_or_path: str = field(
-        ###
-        ## huggingface.co/facebook/dpr-ctx_encoder-single-nq-base
-        ###
         default="t5-base",
         metadata={
             "help": (
@@ -42,17 +33,11 @@ class ModelArguments:
         },
     )
     embedder_model_name: str = field(
-        ###
-        ## huggingface.co/facebook/dpr-ctx_encoder-single-nq-base
-        ###
         default="gtr_base",
         metadata={
             "help": "Model to get embeddings from (locally)",
             # "choices": EMBEDDER_MODEL_NAMES,
         },
-    )
-    embedder_model_api: Optional[str] = field(
-        default=None, metadata={"help": "API to get embeddings from"}
     )
     embedder_gaussian_noise_level: float = field(
         default=0.0, metadata={"help": "noise level to add during training to embedder"}
@@ -78,14 +63,11 @@ class ModelArguments:
         default=False, metadata={"help": "Disable dropout on T5 decoder"}
     )
 
-    model_type: Optional[str] = field(
+    model_type: str | None = field(
         default=None,
-        metadata={
-            "help": "If training from scratch, pass a model type from the list: "
-            + ", ".join(MODEL_TYPES)
-        },
+        metadata={"help": "Ignored; only T5 models are supported."},
     )
-    config_overrides: Optional[str] = field(
+    config_overrides: str | None = field(
         default=None,
         metadata={
             "help": (
@@ -94,19 +76,19 @@ class ModelArguments:
             )
         },
     )
-    config_name: Optional[str] = field(
+    config_name: str | None = field(
         default=None,
         metadata={
             "help": "Pretrained config name or path if not the same as model_name"
         },
     )
-    tokenizer_name: Optional[str] = field(
+    tokenizer_name: str | None = field(
         default=None,
         metadata={
             "help": "Pretrained tokenizer name or path if not the same as model_name"
         },
     )
-    cache_dir: Optional[str] = field(
+    cache_dir: str | None = field(
         default=None,
         metadata={
             "help": "Where do you want to store the pretrained models downloaded from huggingface.co"
@@ -121,7 +103,7 @@ class ModelArguments:
     max_seq_length: int = field(
         default=128, metadata={"help": "Maximum sequence length for tokenizer"}
     )
-    torch_dtype: Optional[str] = field(
+    torch_dtype: str | None = field(
         default=None,
         metadata={
             "help": (
@@ -137,14 +119,8 @@ class ModelArguments:
             "help": "Number of times to repeat embedding along T5 input sequence length."
         },
     )
-    embedding_zero_except_topk: Optional[int] = field(
-        default=None,
-        metadata={
-            "help": "For inverting with logits, will set all numbers in embedding except the top-K to -30."
-        },
-    )
     embedder_no_grad: bool = field(
-        default=True, metadata={"help": "Whether to disable grads for DPR"}
+        default=True, metadata={"help": "Whether to disable grads for embedder"}
     )
     use_lora: bool = field(
         default=False, metadata={"help": "Whether to use LORA+int8 for fine-tuning"}
@@ -152,7 +128,7 @@ class ModelArguments:
     embedder_fake_with_zeros: bool = field(
         default=False,
         metadata={
-            "help": "Whether to pass all zeros as embedding (and not use DPR at all)"
+            "help": "Whether to pass all zeros as embedding (and not use embedder at all)"
         },
     )
     use_frozen_embeddings_as_input: bool = field(
@@ -167,7 +143,7 @@ class ModelArguments:
             "help": "If set, and training corrector encoder, will ignore the hypothesis embedding"
         },
     )
-    embeddings_from_layer_n: Optional[int] = field(
+    embeddings_from_layer_n: int | None = field(
         default=None,
         metadata={
             "help": "If set, uses embeddings from layer n - for example set to 0 to use word embeddings"
@@ -196,7 +172,7 @@ class DataArguments:
     Arguments pertaining to what data we are going to input our model for training and eval.
     """
 
-    dataset_name: Optional[str] = field(
+    dataset_name: str | None = field(
         default="msmarco",
         metadata={
             "choices": DATASET_NAMES,
@@ -227,20 +203,16 @@ class DataArguments:
 @dataclass
 class TrainingArguments(transformers.TrainingArguments):
     # https://github.com/huggingface/transformers/blob/e82c1cb78e178519060b9391214727be75a218ca/src/transformers/training_args.py#L121
-    output_dir: Optional[str] = field(
+    output_dir: str | None = field(
         default=None,
         metadata={
             "help": "Output directory for training saves. If not set, will output to saves/<random hash>."
         },
     )
-    corrector_model_alias: Optional[str] = field(
-        default=None,
-        metadata={"help": "Alias of corrector model to train (defined in aliases.py)"},
-    )
-    corrector_model_from_pretrained: Optional[str] = field(
+    corrector_model_from_pretrained: str | None = field(
         default=None,
         metadata={
-            "help": "Alias of pre-trained corrector model to train (defined in aliases.py)"
+            "help": "Hugging Face model id / local checkpoint folder of the pre-trained inversion (hypothesizer) model to train a corrector on top of"
         },
     )
     cheat_on_train_hypotheses: bool = field(
@@ -262,7 +234,7 @@ class TrainingArguments(transformers.TrainingArguments):
         default=2e-5,
         metadata={"help": "The initial learning rate for AdamW on the backbone model."},
     )
-    use_wandb: Optional[bool] = field(
+    use_wandb: bool | None = field(
         default=None, metadata={"help": "Whether or not to log to Weights & Biases."}
     )
     report_to: str = "wandb"
@@ -284,12 +256,8 @@ class TrainingArguments(transformers.TrainingArguments):
             "choices": [
                 "inversion",
                 "inversion_unet",
-                "inversion_from_logits",
-                "inversion_from_logits_emb",
-                "inversion_decoder_only",  # baseline: use single embedding as input to a decoder
                 "inversion_bow",
                 "inversion_na",
-                "reranking",
                 "corrector",
                 "corrector_encoder",
             ],
@@ -349,7 +317,7 @@ class TrainingArguments(transformers.TrainingArguments):
             )
         },
     )
-    ddp_find_unused_parameters: Optional[bool] = field(
+    ddp_find_unused_parameters: bool | None = field(
         default=False,
         metadata={
             "help": (
@@ -386,7 +354,7 @@ class TrainingArguments(transformers.TrainingArguments):
         self.eval_steps = round(self.eval_steps * (32 / self.train_batch_size))
         self.save_steps = round(self.save_steps * (32 / self.train_batch_size))
 
-        # defaults from SentenceTransformers
+        # defaults
         # lr 2e-5
         self.adam_epsilon = 1e-6
 

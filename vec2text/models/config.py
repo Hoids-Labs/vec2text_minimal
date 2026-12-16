@@ -31,6 +31,7 @@ class InversionConfig(transformers.configuration_utils.PretrainedConfig):
             return super().__getattribute__(key)
         except AttributeError as e:
             if key in NEW_ATTRIBUTES:
+                print("[Error]: ", str(e))
                 return NEW_ATTRIBUTES[key]
             else:
-                raise e
+                raise

@@ -1,8 +1,6 @@
-from typing import Dict, Optional
-
 import torch
-import torch.nn as nn
 import transformers
+from torch import nn
 
 from vec2text.models.config import InversionConfig
 from vec2text.models.model_utils import (
@@ -25,7 +23,7 @@ class InversionModelBagOfWords(transformers.PreTrainedModel):
             name=config.embedder_model_name, torch_dtype=config.embedder_torch_dtype
         )
         encoder = transformers.AutoModel.from_pretrained(
-            config.model_name_or_path,
+            config.model_name_or_path, device_map="cpu"
         ).encoder
         tokenizer = load_tokenizer(
             config.model_name_or_path,
@@ -46,6 +44,12 @@ class InversionModelBagOfWords(transformers.PreTrainedModel):
             torch.nn.GELU(),
             torch.nn.Linear(self.d_encoder, self.d_encoder),
         )
+        # transformers >= 5 reads `all_tied_weights_keys` during
+        # `from_pretrained` finalization (normally set by `post_init()`).
+        if hasattr(self, "get_expanded_tied_weights_keys"):
+            self.all_tied_weights_keys = self.get_expanded_tied_weights_keys(
+                all_submodels=True
+            )
 
     @property
     def d_encoder(self) -> int:
@@ -57,8 +61,8 @@ class InversionModelBagOfWords(transformers.PreTrainedModel):
 
     def generate(
         self,
-        inputs: Dict[str, torch.Tensor],
-        generation_kwargs: Dict[str, torch.Tensor],
+        inputs: dict[str, torch.Tensor],
+        generation_kwargs: dict[str, torch.Tensor],
     ) -> torch.Tensor:
         # TODO respect generation kwargs.
         with torch.no_grad():
@@ -112,10 +116,10 @@ class InversionModelBagOfWords(transformers.PreTrainedModel):
         embedder_input_ids: torch.Tensor,
         embedder_attention_mask: torch.Tensor,
         labels: torch.Tensor = None,
-        frozen_embeddings: Optional[torch.Tensor] = None,
+        frozen_embeddings: torch.Tensor | None = None,
         **kwargs,
-    ) -> Dict[str, torch.Tensor]:
-        batch_size, seq_length = embedder_input_ids.shape
+    ) -> dict[str, torch.Tensor]:
+        batch_size, _seq_length = embedder_input_ids.shape
         if frozen_embeddings is None:
             with torch.no_grad():
                 embedding = self.call_embedding_model(

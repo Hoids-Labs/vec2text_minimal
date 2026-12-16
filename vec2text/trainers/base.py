@@ -3,9 +3,7 @@ import copy
 import logging
 import os
 import random
-
-# import statistics
-from typing import Callable, Dict, List, Tuple, Union
+from collections.abc import Callable
 
 import evaluate
 import nltk
@@ -31,14 +29,14 @@ def preprocess_logits_for_metrics(logits, labels):
     return logits.argmax(dim=-1)
 
 
-def sem(L: List[float]) -> float:
+def sem(L: list[float]) -> float:
     result = scipy.stats.sem(np.array(L))
     if isinstance(result, np.ndarray):
         return result.mean().item()
     return result
 
 
-def mean(L: Union[List[int], List[float]]) -> float:
+def mean(L: list[int] | list[float]) -> float:
     return sum(L) / len(L)
 
 
@@ -54,16 +52,24 @@ def count_overlapping_ngrams(s1: str, s2: str, n: int) -> int:
 
 
 class BaseTrainer(transformers.Trainer):
-    additional_metrics: List[Callable[..., Dict[str, float]]]
+    additional_metrics: list[Callable[..., dict[str, float]]]
 
     def __init__(self, *args, **kwargs):
+        # `transformers.Trainer` in v5 removed the `tokenizer=` kwarg in
+        # favour of `processing_class=`. Normalize so callers (and older
+        # code) can keep passing `tokenizer=`.
+        if "tokenizer" in kwargs and "processing_class" not in kwargs:
+            kwargs["processing_class"] = kwargs.pop("tokenizer")
         super().__init__(*args, **kwargs)
         self.preprocess_logits_for_metrics = preprocess_logits_for_metrics
         self.compute_metrics = self.compute_metrics_func
-        self.metric_accuracy = evaluate.load("accuracy")
-        self.metric_bleu = evaluate.load("sacrebleu")
-        # self.metric_bertscore = evaluate.load("bertscore")
-        self.metric_rouge = evaluate.load("rouge")
+        # Lazily loaded in `compute_metrics_func` / `_text_comparison_metrics`
+        # so that simply constructing a trainer (e.g. for inference via
+        # `load_pretrained_corrector`) does not require the optional
+        # `evaluate` metric dependencies (scikit-learn etc.) to be installed.
+        self._metric_accuracy = None
+        self._metric_bleu = None
+        self._metric_rouge = None
         self.additional_metrics = []
 
         self.gen_kwargs = {
@@ -75,13 +81,6 @@ class BaseTrainer(transformers.Trainer):
 
     def enable_emb_cos_sim_metric(self) -> None:
         self.additional_metrics.append(vec2text.metrics.EmbeddingCosineSimilarity())
-
-    def is_llama_chat(self) -> bool:
-        return self.embedder.config._name_or_path in [
-            "meta-llama/Llama-2-7b-chat-hf",
-            "meta-llama/Llama-2-13b-chat-hf",
-            "meta-llama/Llama-2-70b-chat-hf",
-        ]
 
     @property
     def pad_token_id(self) -> int:
@@ -97,7 +96,7 @@ class BaseTrainer(transformers.Trainer):
         except AttributeError:
             return self.tokenizer.bos_token_id
 
-    def sanity_decode(self, input_string: str = None, max_length: int = 128):
+    def sanity_decode(self, input_string: str | None = None, max_length: int = 128):
         """Encodes and decodes a string as a sanity check."""
         if input_string is None:
             input_string = DEFAULT_INPUT_STRING
@@ -130,11 +129,9 @@ class BaseTrainer(transformers.Trainer):
         print("=" * 16, "End trainer sanity check", "=" * 16)
 
     def _log_preds_table(
-        self, table_key: str, decoded_preds: List[str], decoded_labels: List[str]
+        self, table_key: str, decoded_preds: list[str], decoded_labels: list[str]
     ):
-        if not self.args.use_wandb:
-            return
-        elif not (self.args.local_rank <= 0):
+        if not self.args.use_wandb or not (self.args.local_rank <= 0):
             return
 
         num_rows = 50
@@ -146,14 +143,14 @@ class BaseTrainer(transformers.Trainer):
         for idx in idxs:
             data.append([decoded_labels[idx], decoded_preds[idx]])
 
-        import wandb
+        import wandb  # type: ignore
 
         table = wandb.Table(columns=["Original", "Decoded"], data=data)
         wandb.log({table_key: table})
 
     def _get_decoded_sequences(
         self, dataloader: torch.utils.data.DataLoader, n: int
-    ) -> Tuple[List[torch.Tensor], List[torch.Tensor]]:
+    ) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
         """Iterates through eval dataset and does decoding.
 
         TODO: do this better. We shouldn't need to iterate through eval set twice
@@ -213,8 +210,8 @@ class BaseTrainer(transformers.Trainer):
         return all_preds, all_labels
 
     def _compute_data_metrics(
-        self, inputs: Dict[str, torch.Tensor]
-    ) -> Dict[str, float]:
+        self, inputs: dict[str, torch.Tensor]
+    ) -> dict[str, float]:
         inputs_pad_tokens = (
             (inputs["input_ids"] == self.tokenizer.pad_token_id)
             .sum(dim=1)
@@ -242,14 +239,32 @@ class BaseTrainer(transformers.Trainer):
             "embedder_inputs_non_pad_tokens": embedder_inputs_non_pad_tokens,
         }
 
+    @property
+    def metric_accuracy(self):
+        if self._metric_accuracy is None:
+            self._metric_accuracy = evaluate.load("accuracy")
+        return self._metric_accuracy
+
+    @property
+    def metric_bleu(self):
+        if self._metric_bleu is None:
+            self._metric_bleu = evaluate.load("sacrebleu")
+        return self._metric_bleu
+
+    @property
+    def metric_rouge(self):
+        if self._metric_rouge is None:
+            self._metric_rouge = evaluate.load("rouge")
+        return self._metric_rouge
+
     def compute_metrics_func(self, eval_preds):
         preds = eval_preds.predictions
         labels = eval_preds.label_ids
 
         assert len(labels), "got empty labels for eval"
-        assert (
-            torch.tensor(preds).shape == torch.tensor(labels).shape
-        ), f"preds.shape {preds.shape} / labels.shape {labels.shape}"
+        assert torch.tensor(preds).shape == torch.tensor(labels).shape, (
+            f"preds.shape {preds.shape} / labels.shape {labels.shape}"
+        )
 
         # preds have the same shape as the labels.
         labels = labels.reshape(-1)
@@ -262,11 +277,11 @@ class BaseTrainer(transformers.Trainer):
 
     def _text_comparison_metrics(
         self,
-        predictions_ids: List[List[int]],
-        predictions_str: List[str],
-        references_ids: List[List[int]],
-        references_str: List[str],
-    ) -> Dict[str, float]:
+        predictions_ids: list[list[int]],
+        predictions_str: list[str],
+        references_ids: list[list[int]],
+        references_str: list[str],
+    ) -> dict[str, float]:
         assert len(predictions_ids) == len(references_ids)
         assert len(predictions_ids) == len(predictions_str)
         assert len(predictions_str) == len(references_str)
@@ -274,7 +289,7 @@ class BaseTrainer(transformers.Trainer):
         if not num_preds:
             return {}
 
-        ###########################################################
+        ###
 
         # Compute token, precision, recall, and ngram-level metrics.
         precision_sum = 0.0
@@ -309,7 +324,7 @@ class BaseTrainer(transformers.Trainer):
             precision_sum += precision
             recall_sum += recall
 
-            ############################################################
+            ####
             num_overlapping_words.append(
                 count_overlapping_ngrams(true_words, pred_words, 1)
             )
@@ -331,7 +346,7 @@ class BaseTrainer(transformers.Trainer):
             "num_true_words": mean(num_true_words),
             "num_pred_words": mean(num_pred_words),
         }
-        ############################################################
+        ####
         bleu_results = np.array(
             [
                 self.metric_bleu.compute(predictions=[p], references=[r])["score"]
@@ -344,9 +359,6 @@ class BaseTrainer(transformers.Trainer):
         self.bleu_results = (
             bleu_results.tolist()
         )  # store bleu results in case we want to use them later for t-tests
-        # bertscore_result = self.metric_bertscore.compute(
-        #     predictions=predictions_str, references=references_str, lang="en"
-        # )
         exact_matches = np.array(predictions_str) == np.array(references_str)
         gen_metrics = {
             "bleu_score": bleu_results.mean(),
@@ -354,7 +366,6 @@ class BaseTrainer(transformers.Trainer):
             "rouge_score": rouge_result[
                 "rouge1"
             ],  # ['rouge1', 'rouge2', 'rougeL', 'rougeLsum']
-            # "bert_score": statistics.fmean(bertscore_result["f1"]),
             "exact_match": mean(exact_matches),
             "exact_match_sem": sem(exact_matches),
         }
@@ -367,7 +378,7 @@ class BaseTrainer(transformers.Trainer):
 
     def eval_generation_metrics(
         self, dataloader: torch.utils.data.DataLoader
-    ) -> Dict[str, float]:
+    ) -> dict[str, float]:
         # Get decoded text. Note that this is different than `preds`, which
         # is used to compute the loss.
         preds_sample_list, preds_sample_labels_list = self._get_decoded_sequences(
@@ -510,7 +521,7 @@ class BaseTrainer(transformers.Trainer):
 
         Override to compute ppl from eval loss.
         """
-        output = super().evaluation_loop(dataloader=dataloader, *args, **kwargs)
+        output = super().evaluation_loop(*args, dataloader=dataloader, **kwargs)
         metric_key_prefix = kwargs["metric_key_prefix"]
         # TODO compute some data metrics here too.
         if self.args.local_rank <= 0:
@@ -522,7 +533,7 @@ class BaseTrainer(transformers.Trainer):
             output.metrics.update(generation_metrics)
         return output
 
-    def _remap_state_dict(self, state_dict: Dict) -> Dict:
+    def _remap_state_dict(self, state_dict: dict) -> dict:
         """Edit keys posthumously on model load."""
         return state_dict
 
@@ -553,12 +564,12 @@ class BaseTrainer(transformers.Trainer):
             state_dict = self._remap_state_dict(state_dict)
             # workaround for FSDP bug https://github.com/pytorch/pytorch/issues/82963
             # which takes *args instead of **kwargs
-            missing_keys, unexpected_keys = model.load_state_dict(
+            missing_keys, _unexpected_keys = model.load_state_dict(
                 state_dict, strict=False
             )
-            assert all(
-                [k.startswith("embedder.") for k in missing_keys]
-            ), f"invalid missing keys: {missing_keys}"
+            assert all(k.startswith("embedder.") for k in missing_keys), (
+                f"invalid missing keys: {missing_keys}"
+            )
             # release memory
             del state_dict
         else:

@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import platform
 
 if platform.system() != "Windows":
     # Import breaks Windows, so don't import it if we're not on windows.
@@ -11,7 +12,6 @@ if platform.system() != "Windows":
     import resource
 
 import sys
-from typing import Dict, Optional
 
 import datasets
 import torch
@@ -19,25 +19,16 @@ import transformers
 
 import vec2text
 from vec2text.collator import DataCollatorForCorrection
-from vec2text.data_helpers import dataset_from_args, load_standard_val_datasets
 from vec2text.models import (
-    CorrectorEncoderFromLogitsModel,
     CorrectorEncoderModel,
-    InversionFromLogitsEmbModel,
-    InversionFromLogitsModel,
     InversionModel,
-    InversionModelUnet,
     InversionModelBagOfWords,
-    InversionModelDecoderOnly,
     InversionModelNonAutoregressive,
+    InversionModelUnet,
 )
 from vec2text.models.config import InversionConfig
 from vec2text.run_args import DataArguments, ModelArguments, TrainingArguments
-from vec2text.tokenize_data import (
-    embed_dataset_batch,
-    tokenize_function,
-    tokenize_function_llama_chat,
-)
+from vec2text.tokenize_data import embed_dataset_batch, tokenize_function
 from vec2text.utils import MockEmbedder, dataset_map_multi_worker, get_num_proc
 
 # Allow W&B to start slowly.
@@ -58,6 +49,8 @@ device = torch.device(
     if torch.backends.mps.is_available()
     else "cpu"
 )
+
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # We maintain our own cache because huggingface datasets caching
@@ -120,21 +113,12 @@ class Experiment(abc.ABC):
         )
 
     @property
-    def is_llama_chat(self) -> bool:
-        return self.model_args.embedder_model_name in [
-            "meta-llama/Llama-2-7b-chat-hf",
-            "meta-llama/Llama-2-13b-chat-hf",
-            "meta-llama/Llama-2-70b-chat-hf",
-        ]
-
-    @property
-    def dataset_kwargs(self) -> Dict[str, str]:
+    def dataset_kwargs(self) -> dict[str, str]:
         return {
             "model_name": self.model_args.model_name_or_path,
             "embedder_name": self.model_args.embedder_model_name,
             "max_seq_length": str(self.model_args.max_seq_length),
             "use_less_data": str(self.data_args.use_less_data),
-            "embedder_model_api": str(self.model_args.embedder_model_api),
         }
 
     def _setup_logging(self) -> None:
@@ -154,7 +138,7 @@ class Experiment(abc.ABC):
         else:
             self.train()
 
-    def train(self) -> Dict:
+    def train(self) -> dict:
         # *** Training ***
         training_args = self.training_args
         logger.info("*** Training ***")
@@ -168,7 +152,7 @@ class Experiment(abc.ABC):
 
         # Checkpointing logic
         checkpoint = self._get_checkpoint()
-        logging.info("Experiment::train() loaded checkpoint %s", checkpoint)
+        logger.info("Experiment::train() loaded checkpoint %s", checkpoint)
         trainer = self.load_trainer()
 
         # Save model_args and data_args before training. Trainer will save training_args.
@@ -194,7 +178,7 @@ class Experiment(abc.ABC):
 
         return metrics
 
-    def evaluate(self) -> Dict:
+    def evaluate(self) -> dict:
         # *** Evaluation ***
         logger.info("*** Evaluate ***")
         trainer = self.load_trainer()
@@ -210,7 +194,7 @@ class Experiment(abc.ABC):
         trainer.save_metrics("eval", metrics)
         return metrics
 
-    def _get_checkpoint(self) -> Optional[str]:
+    def _get_checkpoint(self) -> str | None:
         training_args = self.training_args
         last_checkpoint = None
         if (
@@ -270,7 +254,7 @@ class Experiment(abc.ABC):
     @property
     def _is_main_worker(self) -> bool:
         return (self.training_args.local_rank <= 0) and (
-            int(os.environ.get("LOCAL_RANK", 0)) <= 0
+            int(os.environ.get("LOCAL_RANK", "0")) <= 0
         )
 
     @property
@@ -291,7 +275,7 @@ class Experiment(abc.ABC):
 
     def _consider_init_wandb(self) -> None:
         if self.training_args.use_wandb and self._is_main_worker:
-            import wandb
+            import wandb  # type: ignore
 
             wandb.init(
                 project=self._wandb_project_name,
@@ -370,91 +354,88 @@ class Experiment(abc.ABC):
         tokenizer: transformers.AutoTokenizer,
         embedder_tokenizer: transformers.AutoTokenizer,
     ) -> datasets.DatasetDict:
-        data_args = self.data_args
-        ###########################################################################
-        # Load datasets
-        logger.info("Loading dataset '%s'...", self.data_args.dataset_name)
-        raw_datasets = dataset_from_args(self.data_args)
+        # TODO
+        pass
+        # data_args = self.data_args
+        # ###################
+        # # Load datasets
+        # logger.info("Loading dataset '%s'...", self.data_args.dataset_name)
+        # raw_datasets = dataset_from_args(self.data_args)
 
-        # Remove extra features except for 'frozen_embeddings' which could be embeddings
-        # saved to disk.
-        column_names = list(raw_datasets["train"].features)
-        ALLOWED_COLUMN_NAMES = {"frozen_embeddings"}
-        column_names = [c for c in column_names if c not in ALLOWED_COLUMN_NAMES]
+        # # Remove extra features except for 'frozen_embeddings' which could be embeddings
+        # # saved to disk.
+        # column_names = list(raw_datasets["train"].features)
+        # ALLOWED_COLUMN_NAMES = {"frozen_embeddings"}
+        # column_names = [c for c in column_names if c not in ALLOWED_COLUMN_NAMES]
 
-        # this argument allows us to *train* on less data (for example 1% of our training set).
-        if data_args.use_less_data and (data_args.use_less_data > 0):
-            for key in raw_datasets:
-                new_length = min(len(raw_datasets[key]), data_args.use_less_data)
-                raw_datasets[key] = raw_datasets[key].select(range(new_length))
-        print(
-            ">> using fast tokenizers:", tokenizer.is_fast, embedder_tokenizer.is_fast
-        )
+        # # this argument allows us to *train* on less data (for example 1% of our training set).
+        # if data_args.use_less_data and (data_args.use_less_data > 0):
+        #     for key in raw_datasets:
+        #         new_length = min(len(raw_datasets[key]), data_args.use_less_data)
+        #         raw_datasets[key] = raw_datasets[key].select(range(new_length))
+        # print(
+        #     ">> using fast tokenizers:", tokenizer.is_fast, embedder_tokenizer.is_fast
+        # )
 
-        tokenize_fn = (
-            tokenize_function_llama_chat if self.is_llama_chat else tokenize_function
-        )
-        for key in raw_datasets:
-            raw_datasets[key] = dataset_map_multi_worker(
-                dataset=raw_datasets[key],
-                map_fn=tokenize_fn(
-                    tokenizer,
-                    embedder_tokenizer,
-                    "text",
-                    self.model_args.max_seq_length,
-                    padding=False,
-                    prefix="search_document"
-                    if self.model_args.embedder_model_name
-                    == "nomic-ai/nomic-embed-text-v1"
-                    else None,
-                ),
-                batched=True,
-                num_proc=get_num_proc(),
-                remove_columns=column_names,
-                desc="Running tokenizer on dataset",
-            )
-        tokenized_datasets = raw_datasets
-        ###########################################################################
-        tokenized_datasets["train"].set_format("pt")
-        tokenized_datasets["train"] = tokenized_datasets["train"].add_column(
-            "idx", range(len(tokenized_datasets["train"]))
-        )
-        ###########################################################################
-        if self.model_args.use_frozen_embeddings_as_input:
-            print(
-                f"[Precomputing embeddings with batch size: {self.training_args.per_device_train_batch_size}]"
-            )
-            assert torch.cuda.is_available()
-            model = model.to(device)
+        # tokenize_fn = tokenize_function
+        # for key in raw_datasets:
+        #     raw_datasets[key] = dataset_map_multi_worker(
+        #         dataset=raw_datasets[key],
+        #         map_fn=tokenize_fn(
+        #             tokenizer,
+        #             embedder_tokenizer,
+        #             "text",
+        #             self.model_args.max_seq_length,
+        #             padding=False,
+        #             prefix=None,
+        #         ),
+        #         batched=True,
+        #         num_proc=get_num_proc(),
+        #         remove_columns=column_names,
+        #         desc="Running tokenizer on dataset",
+        #     )
+        # tokenized_datasets = raw_datasets
+        # ###################
+        # tokenized_datasets["train"].set_format("pt")
+        # tokenized_datasets["train"] = tokenized_datasets["train"].add_column(
+        #     "idx", range(len(tokenized_datasets["train"]))
+        # )
+        # ###################
+        # if self.model_args.use_frozen_embeddings_as_input:
+        #     print(
+        #         f"[Precomputing embeddings with batch size: {self.training_args.per_device_train_batch_size}]"
+        #     )
+        #     assert torch.cuda.is_available()
+        #     model = model.to(device)
 
-            new_tokenized_datasets = {}
-            for key, d in tokenized_datasets.items():
-                new_fingerprint = (
-                    d._fingerprint + md5_hash_kwargs(**self.dataset_kwargs) + ""
-                )
-                print("\tsaving precomputed embeddings to file:", new_fingerprint)
-                new_tokenized_datasets[key] = dataset_map_multi_worker(
-                    dataset=d,
-                    map_fn=functools.partial(embed_dataset_batch, model),
-                    batched=True,
-                    batch_size=self.training_args.per_device_train_batch_size,
-                    new_fingerprint=new_fingerprint,
-                    num_proc=1,
-                )
-            tokenized_datasets = datasets.DatasetDict(new_tokenized_datasets)
-        ###########################################################################
-        max_eval_samples = min(
-            len(tokenized_datasets["validation"]), self.data_args.max_eval_samples
-        )
-        tokenized_datasets["validation"] = tokenized_datasets["validation"].select(
-            range(max_eval_samples)
-        )
-        tokenized_datasets["validation"] = tokenized_datasets["validation"].add_column(
-            "idx", range(len(tokenized_datasets["validation"]))
-        )
-        tokenized_datasets["validation"].set_format("pt")
-        ###########################################################################
-        return tokenized_datasets
+        #     new_tokenized_datasets = {}
+        #     for key, d in tokenized_datasets.items():
+        #         new_fingerprint = (
+        #             d._fingerprint + md5_hash_kwargs(**self.dataset_kwargs) + ""
+        #         )
+        #         print("\tsaving precomputed embeddings to file:", new_fingerprint)
+        #         new_tokenized_datasets[key] = dataset_map_multi_worker(
+        #             dataset=d,
+        #             map_fn=functools.partial(embed_dataset_batch, model),
+        #             batched=True,
+        #             batch_size=self.training_args.per_device_train_batch_size,
+        #             new_fingerprint=new_fingerprint,
+        #             num_proc=1,
+        #         )
+        #     tokenized_datasets = datasets.DatasetDict(new_tokenized_datasets)
+        # ###################
+        # max_eval_samples = min(
+        #     len(tokenized_datasets["validation"]), self.data_args.max_eval_samples
+        # )
+        # tokenized_datasets["validation"] = tokenized_datasets["validation"].select(
+        #     range(max_eval_samples)
+        # )
+        # tokenized_datasets["validation"] = tokenized_datasets["validation"].add_column(
+        #     "idx", range(len(tokenized_datasets["validation"]))
+        # )
+        # tokenized_datasets["validation"].set_format("pt")
+        # ###################
+        # return tokenized_datasets
 
     def _prepare_val_datasets_dict(
         self,
@@ -473,9 +454,7 @@ class Experiment(abc.ABC):
             )
             val_datasets_dict[name].set_format("pt")
 
-        tokenize_fn = (
-            tokenize_function_llama_chat if self.is_llama_chat else tokenize_function
-        )
+        tokenize_fn = tokenize_function
         for key in val_datasets_dict:
             val_datasets_dict[key] = dataset_map_multi_worker(
                 dataset=val_datasets_dict[key],
@@ -521,18 +500,20 @@ class Experiment(abc.ABC):
         tokenizer: transformers.AutoTokenizer,
         embedder_tokenizer: transformers.AutoTokenizer,
     ) -> datasets.DatasetDict:
-        val_datasets_dict = load_standard_val_datasets()
-        logger.info(
-            "Loaded %d validation datasets: %s",
-            len(val_datasets_dict),
-            val_datasets_dict.keys(),
-        )
-        return self._prepare_val_datasets_dict(
-            model=model,
-            tokenizer=tokenizer,
-            embedder_tokenizer=embedder_tokenizer,
-            val_datasets_dict=val_datasets_dict,
-        )
+        # TODO
+        pass
+        # val_datasets_dict = load_standard_val_datasets()
+        # logger.info(
+        #     "Loaded %d validation datasets: %s",
+        #     len(val_datasets_dict),
+        #     val_datasets_dict.keys(),
+        # )
+        # return self._prepare_val_datasets_dict(
+        #     model=model,
+        #     tokenizer=tokenizer,
+        #     embedder_tokenizer=embedder_tokenizer,
+        #     val_datasets_dict=val_datasets_dict,
+        # )
 
     def load_train_and_val_datasets(
         self,
@@ -540,7 +521,7 @@ class Experiment(abc.ABC):
         tokenizer: transformers.AutoTokenizer,
         embedder_tokenizer: transformers.AutoTokenizer,
     ):
-        dataset_kwargs: Dict[str, str] = self.dataset_kwargs
+        dataset_kwargs: dict[str, str] = self.dataset_kwargs
 
         # Only set this if it's true, for backwards-compatibility with
         # when we forgot to cache using this argument.
@@ -557,7 +538,7 @@ class Experiment(abc.ABC):
             "Loading datasets with TOKENIZERS_PARALLELISM =",
             os.environ.get("TOKENIZERS_PARALLELISM"),
         )
-        ######################################################################
+        ##############
         train_dataset_kwargs = {
             "dataset_name": self.data_args.dataset_name,
             **dataset_kwargs,
@@ -583,11 +564,9 @@ class Experiment(abc.ABC):
                 train_dataset_path,
                 max_shard_size="2GB",
             )
-        ######################################################################
+        ##############
         val_dataset_kwargs = {
-            "dataset_name": "__".join(
-                ["ag_news", "arxiv", "xsum_doc", "xsum_summ", "wikibio"]
-            ),
+            "dataset_name": "ag_news__arxiv__xsum_doc__xsum_summ__wikibio",
             **dataset_kwargs,
         }
         val_dataset_path = os.path.join(
@@ -605,7 +584,7 @@ class Experiment(abc.ABC):
             )
             print("saving val_dataset to path:", val_dataset_path)
             val_datasets_dict.save_to_disk(val_dataset_path)
-        ######################################################################
+        ##############
         val_datasets_dict[self.data_args.dataset_name] = train_datasets["validation"]
         train_dataset = train_datasets["train"]
 
@@ -641,15 +620,15 @@ class InversionExperiment(Experiment):
         )
         n_params = sum({p.data_ptr(): p.numel() for p in model.parameters()}.values())
         logger.info(
-            f"Training model with name `{self.model_args.model_name_or_path}` - Total size={n_params/2**20:.2f}M params"
+            f"Training model with name `{self.model_args.model_name_or_path}` - Total size={n_params / 2**20:.2f}M params"
         )
 
         if self.training_args.mock_embedder:
             # This mode allows us to get the embedders off the GPU during training
             # once we've computed all the embeddings we need. :)
-            assert (
-                model.config.use_frozen_embeddings_as_input
-            ), "must use frozen embeddings if mock_embedder=True"
+            assert model.config.use_frozen_embeddings_as_input, (
+                "must use frozen embeddings if mock_embedder=True"
+            )
             print(
                 "IMPORTANT: Mocking embedder for the rest of training (to save GPU memory)."
                 " Do not trust embedding-based evaluation metrics."
@@ -674,31 +653,6 @@ class InversionExperimentUnet(InversionExperiment):
         )
 
 
-class InversionFromLogitsExperiment(InversionExperiment):
-    @property
-    def trainer_cls(self):
-        return vec2text.trainers.InversionFromLogitsTrainer
-
-    @property
-    def _wandb_project_name(self) -> str:
-        return "emb-inv-logits-1"
-
-    def load_model(self) -> transformers.PreTrainedModel:
-        if self.training_args.experiment == "inversion_from_logits_emb":
-            return InversionFromLogitsEmbModel(config=self.config)
-        else:
-            return InversionFromLogitsModel(
-                config=self.config,
-            )
-
-
-class InversionExperimentDecoderOnly(InversionExperiment):
-    def load_model(self) -> transformers.PreTrainedModel:
-        return InversionModelDecoderOnly(
-            config=self.config,
-        )
-
-
 class InversionExperimentNonAutoregressive(Experiment):
     @property
     def _wandb_project_name(self) -> str:
@@ -718,7 +672,7 @@ class InversionExperimentNonAutoregressive(Experiment):
         )
         n_params = sum({p.data_ptr(): p.numel() for p in model.parameters()}.values())
         logger.info(
-            f"Training model with name `{self.model_args.model_name_or_path}` - Total size={n_params/2**20:.2f}M params"
+            f"Training model with name `{self.model_args.model_name_or_path}` - Total size={n_params / 2**20:.2f}M params"
         )
         return vec2text.trainers.InversionTrainerNonAutoregressive(
             model=model,
@@ -748,7 +702,7 @@ class InversionExperimentBagOfWords(Experiment):
         )
         n_params = sum({p.data_ptr(): p.numel() for p in model.parameters()}.values())
         logger.info(
-            f"Training model with name `{self.model_args.model_name_or_path}` - Total size={n_params/2**20:.2f}M params"
+            f"Training model with name `{self.model_args.model_name_or_path}` - Total size={n_params / 2**20:.2f}M params"
         )
         return vec2text.trainers.InversionTrainerBagOfWords(
             model=model,
@@ -765,24 +719,19 @@ class CorrectorExperiment(Experiment):
         return "emb-correct-1"
 
     def load_trainer(self) -> transformers.Trainer:
-        if self.training_args.corrector_model_from_pretrained:
-            (
-                _,
-                inversion_trainer,
-            ) = vec2text.analyze_utils.load_experiment_and_trainer_from_pretrained(
-                name=self.training_args.corrector_model_from_pretrained,
-                # max_seq_length=self.model_args.max_seq_length,
-                use_less_data=self.data_args.use_less_data,
+        if not self.training_args.corrector_model_from_pretrained:
+            raise ValueError(
+                "--corrector_model_from_pretrained is required: pass the Hugging Face "
+                "model id or local checkpoint folder of the pre-trained inversion "
+                "(hypothesizer) model, e.g. 'jxm/gtr__nq__32'"
             )
-        else:
-            (
-                _,
-                inversion_trainer,
-            ) = vec2text.aliases.load_experiment_and_trainer_from_alias(
-                alias=self.training_args.corrector_model_alias,
-                max_seq_length=self.model_args.max_seq_length,
-                use_less_data=self.data_args.use_less_data,
-            )
+        (
+            _,
+            inversion_trainer,
+        ) = vec2text.analyze_utils.load_experiment_and_trainer_from_pretrained(
+            name=self.training_args.corrector_model_from_pretrained,
+            use_less_data=self.data_args.use_less_data,
+        )
         model = self.load_model(inversion_trainer=inversion_trainer)
         return vec2text.trainers.Corrector(
             model=model,
@@ -794,28 +743,16 @@ class CorrectorExperiment(Experiment):
         )
 
     def load_model(self, inversion_trainer) -> transformers.PreTrainedModel:
-        exp = inversion_trainer.args.experiment
-        if exp == "inversion_from_logits":
-            self.config.embedder_dim = inversion_trainer.model.embedder_dim
-            self.config.num_repeat_tokens = inversion_trainer.model.num_repeat_tokens
-            return CorrectorEncoderFromLogitsModel(
-                config=self.config,
-            )
-        else:
-            return CorrectorEncoderModel(
-                config=self.config,
-            )
+        return CorrectorEncoderModel(
+            config=self.config,
+        )
 
 
 EXPERIMENT_CLS_MAP = {
     "inversion": InversionExperiment,
     "inversion_unet": InversionExperimentUnet,
-    "inversion_decoder_only": InversionExperimentDecoderOnly,
-    "inversion_from_logits": InversionFromLogitsExperiment,
-    "inversion_from_logits_emb": InversionFromLogitsExperiment,
     "corrector": CorrectorExperiment,
     "corrector_encoder": CorrectorExperiment,  # backwards-compatible; does same thing as just 'corrector'
-    #
     "inversion_bow": InversionExperimentBagOfWords,
     "inversion_na": InversionExperimentNonAutoregressive,
 }
