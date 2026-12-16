@@ -13,7 +13,7 @@ import torch
 import tqdm
 import transformers
 
-import vec2text
+from vec2text_minimal import vec2text
 
 logger = logging.getLogger(__name__)
 

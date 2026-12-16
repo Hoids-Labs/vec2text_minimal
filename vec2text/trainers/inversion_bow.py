@@ -1,6 +1,6 @@
 import torch
 
-from vec2text.trainers.base import BaseTrainer
+from vec2text_minimal.vec2text.trainers.base import BaseTrainer
 
 
 class InversionTrainerBagOfWords(BaseTrainer):

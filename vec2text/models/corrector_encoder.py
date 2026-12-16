@@ -4,7 +4,7 @@ import torch
 import transformers
 from torch import nn
 
-from vec2text.models.config import InversionConfig
+from vec2text_minimal.vec2text.models.config import InversionConfig
 
 
 class CorrectorEncoderModel(transformers.PreTrainedModel):

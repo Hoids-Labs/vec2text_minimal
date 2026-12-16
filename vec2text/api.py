@@ -3,8 +3,8 @@ import copy
 import torch
 import transformers
 
-import vec2text
-from vec2text.models.model_utils import device
+from vec2text_minimal import vec2text
+from vec2text_minimal.vec2text.models.model_utils import device
 
 SUPPORTED_MODELS = ["gtr-base", "t5-base"]
 

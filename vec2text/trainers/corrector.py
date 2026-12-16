@@ -8,15 +8,14 @@ import torch
 import transformers
 from torch import nn
 
-from vec2text.models import CorrectorEncoderModel
-from vec2text.models.model_utils import freeze_params
-from vec2text.run_args import TrainingArguments
-from vec2text.utils import dataset_map_multi_worker
+from vec2text_minimal.vec2text.models import CorrectorEncoderModel
+from vec2text_minimal.vec2text.models.model_utils import freeze_params
+from vec2text_minimal.vec2text.utils import dataset_map_multi_worker
 
 from .base import BaseTrainer
 from .inversion import InversionTrainer
 
-logging.basicConfig(level=logging.INFO)
+# logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -42,7 +41,6 @@ class Corrector(BaseTrainer):
         self,
         model: CorrectorEncoderModel,
         inversion_trainer: InversionTrainer,
-        args: TrainingArguments | None,
         **kwargs,
     ):
         # Freeze other model params
@@ -53,7 +51,6 @@ class Corrector(BaseTrainer):
         self.inversion_trainer.model.use_frozen_embeddings_as_input = True
         super().__init__(
             model=model,
-            args=args,
             train_dataset=self.inversion_trainer.train_dataset,
             eval_dataset=self.inversion_trainer.eval_dataset,
             **kwargs,

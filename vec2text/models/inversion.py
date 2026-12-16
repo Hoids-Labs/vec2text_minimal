@@ -5,8 +5,8 @@ import torch
 import transformers
 from torch import nn
 
-from vec2text.models.config import InversionConfig
-from vec2text.models.model_utils import (
+from vec2text_minimal.vec2text.models.config import InversionConfig
+from vec2text_minimal.vec2text.models.model_utils import (
     FREEZE_STRATEGIES,
     disable_dropout,
     freeze_params,

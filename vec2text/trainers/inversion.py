@@ -4,7 +4,7 @@ import torch
 import transformers
 from torch import nn
 
-from vec2text.trainers.base import BaseTrainer
+from vec2text_minimal.vec2text.trainers.base import BaseTrainer
 
 
 class InversionTrainer(BaseTrainer):

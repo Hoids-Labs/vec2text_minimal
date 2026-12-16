@@ -8,7 +8,7 @@ loaded lazily once and cached for subsequent calls.
 import scipy.stats
 import torch
 
-from vec2text.models.model_utils import mean_pool
+from vec2text_minimal.vec2text.models.model_utils import mean_pool
 
 _EMBEDDER_NAME = "sentence-transformers/gtr-t5-base"
 _cached_tokenizer = None

@@ -2,8 +2,8 @@ import logging
 
 import torch
 
-from vec2text.models import InversionModel
-from vec2text.models.config import InversionConfig
+from vec2text_minimal.vec2text.models import InversionModel
+from vec2text_minimal.vec2text.models.config import InversionConfig
 
 logger = logging.getLogger(__name__)
 

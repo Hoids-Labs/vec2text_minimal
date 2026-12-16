@@ -3,7 +3,7 @@ from collections.abc import Callable
 import torch
 import transformers
 
-from vec2text.models import InversionModel
+from vec2text_minimal.vec2text.models import InversionModel
 
 
 def tokenize_function(
